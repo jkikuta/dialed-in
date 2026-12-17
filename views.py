@@ -5,7 +5,7 @@ from html import escape
 from math import isfinite
 
 from journal import (
-    ATTRIBUTES, GRIND_SIZES, IMPRESSIONS, MAX_STEPS, METHODS, RECIPE_NAME_LIMIT, ROAST_LEVELS,
+    ATTRIBUTES, GRIND_SIZES, GRINDER_NAME_LIMIT, IMPRESSIONS, MAX_STEPS, METHODS, RECIPE_NAME_LIMIT, ROAST_LEVELS,
     brew_ratio, local_datetime, recipe_scale_ratio, recipe_water_grams,
 )
 
@@ -97,11 +97,11 @@ def method_options(current, prompt):
 def bean_options(beans, current, prompt):
     options = [option("", prompt, current)]
     for bean in beans:
+        if bean["archived"]:
+            continue
         labels = [bean["name"]]
         if bean["roaster"]:
             labels.append(bean["roaster"])
-        if bean["archived"]:
-            labels.append("Removed")
         options.append(option(bean["id"], " · ".join(labels), current))
     return "".join(options)
 
@@ -148,7 +148,7 @@ def today(brews, day):
     return layout("Today", "Today", title + entries)
 
 
-def history(groups, beans, selected_bean, method):
+def history(groups, beans, selected_bean, method, *, removed_bean=""):
     filters = f"""<form class="filters" action="/history" method="get">
         <label for="filter-bean">Bean
             <select id="filter-bean" name="bean">{bean_options(beans, selected_bean, 'All beans')}</select>
@@ -159,6 +159,8 @@ def history(groups, beans, selected_bean, method):
         <button class="button secondary" type="submit">Filter</button>
         {link('Clear', '/history', style='quiet') if selected_bean or method else ''}
     </form>"""
+    if removed_bean:
+        filters += f'<p class="hint">Showing past brews for {h(removed_bean)}.</p>'
     entries = day_sections(groups) if groups else empty("No brews match these filters." if selected_bean or method else "No brews logged yet.")
     return layout("Journal", "Journal", header("Journal") + filters + entries)
 
@@ -369,6 +371,9 @@ def flavor_controls(values):
 
 def recipe_settings(values, *, saved_recipe=False):
     numeric = 'inputmode="decimal" maxlength="40"'
+    grinder_used = "" if saved_recipe else input_field(
+        "Grinder used", "grinder_used", values, attrs=f'maxlength="{GRINDER_NAME_LIMIT}"',
+    )
     pour_over_fields = ""
     if saved_recipe:
         grind_options = option("", "Choose a grind size", values.get("grind_size", "")) + "".join(
@@ -385,6 +390,7 @@ def recipe_settings(values, *, saved_recipe=False):
         <div class="field-grid">
             {pour_over_fields}
             {input_field('Coffee dose (g)', 'dose', values, attrs=numeric)}
+            {grinder_used}
             {input_field('Grinder setting', 'grinder', values, attrs='maxlength="120"')}
             {input_field('Brew duration (s)', 'duration', values, attrs=numeric)}
             {input_field('Water temperature (°C)', 'temperature', values, attrs=numeric)}
@@ -409,6 +415,14 @@ def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, recipe_quer
         section, url, back = "Recipes", f"/recipes/{recipe_id}/brew", back_link("Recipe", f"/recipes/{recipe_id}{recipe_query}")
     else:
         section, url, back = "Today", "/brews/new", back_link("Today", "/")
+    current_bean_id = values.get("bean_id", "")
+    available_beans = bean_options(beans, current_bean_id, "Choose a bean")
+    removed_bean = next((bean for bean in beans if bean["archived"]), None) if editing else None
+    bean_hint = ""
+    if removed_bean is not None:
+        keep_current = "keep" if str(current_bean_id) == str(removed_bean["id"]) else current_bean_id
+        available_beans += option("keep", "Keep current bean", keep_current)
+        bean_hint = f'<p class="hint">This brew used {h(removed_bean["name"])}, which was removed from saved beans.</p>'
     content = header(title, back=back)
     content += f"""<form class="brew-form" action="{url}" method="post" data-recipe-settings>
         <input type="hidden" name="token" value="{h(token)}">
@@ -416,9 +430,10 @@ def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, recipe_quer
         {message(error)}
         <section class="panel">
             <h2>Brew details</h2>
+            {bean_hint}
             <div class="field-grid">
                 <label for="bean_id">Bean
-                    <select id="bean_id" name="bean_id" required>{bean_options(beans, values.get('bean_id', ''), 'Choose a bean')}</select>
+                    <select id="bean_id" name="bean_id" required>{available_beans}</select>
                 </label>
                 {method_field(values)}
                 {input_field('Date and time', 'brewed_at', values, kind='datetime-local', attrs='required')}
@@ -456,6 +471,7 @@ def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, recipe_quer
 def recipe_entries(brew, *, saved_recipe=False, steps=()):
     entries = [
         ("Coffee dose", brew["dose"], " g"),
+        ("Grinder used", None if saved_recipe else brew["grinder_used"], ""),
         ("Grinder setting", brew["grinder"], ""),
         ("Brew duration", brew["duration"], " s"),
         ("Water temperature", brew["temperature"], " °C"),

@@ -10,7 +10,7 @@ from wsgiref.util import setup_testing_defaults
 from wsgiref.validate import validator
 
 from app import JournalApp
-from journal import BEAN_PROFILE_SCHEMA, SCHEMA, brew_ratio, brew_rows, connect, group_by_day
+from journal import BEAN_PROFILE_SCHEMA, GRINDER_USED_COLUMN, SCHEMA, brew_ratio, brew_rows, connect, group_by_day
 
 
 class RatioTests(unittest.TestCase):
@@ -158,9 +158,11 @@ class JournalTests(unittest.TestCase):
         self.assertIn('name="bean_origin" type="text" value="Cauca, Colombia"', self.request(bean_path + "/edit")["body"])
         self.assertIn(brew_path, self.request(bean_path)["body"])
 
-    def test_remove_bean_preserves_brews_and_hides_it_from_new_brews(self):
+    def test_remove_bean_preserves_brews_and_hides_it_from_bean_dropdowns(self):
         saved = self.log(dose="18", yield_grams="36")
         brew_path = saved["headers"]["Location"]
+        other_bean_id = self.add_bean("Other bean")
+        other_brew_path = self.log(bean_id=other_bean_id)["headers"]["Location"]
         bean_path = f"/beans/{self.bean_id}"
         self.assertIn(bean_path + "/remove", self.request(bean_path)["body"])
         removed = self.request(bean_path + "/remove", {})
@@ -169,20 +171,34 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn("El Paraíso", self.request("/beans")["body"])
         self.assertNotIn("El Paraíso", self.request("/brews/new")["body"])
         self.assertNotIn("El Paraíso", self.request(brew_path + "/repeat")["body"])
-        self.assertIn(brew_path, self.request(f"/history?bean={self.bean_id}")["body"])
+        history = self.request("/history")["body"]
+        self.assertNotIn(f'<option value="{self.bean_id}"', history)
+        self.assertIn(f'<option value="{other_bean_id}">Other bean</option>', history)
+        self.assertIn(brew_path, history)
+        filtered = self.request(f"/history?bean={self.bean_id}")["body"]
+        self.assertIn(brew_path, filtered)
+        self.assertNotIn(other_brew_path, filtered)
+        self.assertIn("Showing past brews for El Paraíso.", filtered)
+        self.assertNotIn(f'<option value="{self.bean_id}"', filtered)
         self.assertIn("El Paraíso", self.request(brew_path)["body"])
         self.assertEqual(self.log()["status"], 422)
 
-        edit = self.request(brew_path + "/edit")
-        self.assertIn(f'value="{self.bean_id}" selected>El Paraíso · Example Roaster · Removed', edit["body"])
+        edit = self.request(brew_path + "/edit")["body"]
+        bean_dropdown = edit.split('<select id="bean_id"', 1)[1].split("</select>", 1)[0]
+        self.assertNotIn(f'<option value="{self.bean_id}"', bean_dropdown)
+        self.assertIn('<option value="keep" selected>Keep current bean</option>', bean_dropdown)
+        self.assertIn("This brew used El Paraíso", edit)
         self.assertEqual(self.request(brew_path + "/edit", {
-            "bean_id": self.bean_id, "method": "espresso", "brewed_at": "2026-12-12T11:10", "notes": "Still editable",
+            "bean_id": "keep", "method": "espresso", "brewed_at": "2026-12-12T11:10", "notes": "Still editable",
         })["status"], 303)
-        self.assertIn("Still editable", self.request(brew_path)["body"])
+        edited = self.request(brew_path)["body"]
+        self.assertIn("Still editable", edited)
+        self.assertIn("El Paraíso", edited)
 
         self.assertEqual(self.request(bean_path + "/restore", {})["status"], 303)
         self.assertIn("El Paraíso", self.request("/beans")["body"])
         self.assertIn("El Paraíso", self.request("/brews/new")["body"])
+        self.assertIn(f'<option value="{self.bean_id}">El Paraíso', self.request("/history")["body"])
 
     def test_edit_filter_repeat_and_delete(self):
         saved = self.log("espresso", dose="18", yield_grams="39", impression="Balanced", notes="Cocoa", aroma="5")
@@ -215,6 +231,28 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.request(path + "/delete", {})["status"], 303)
         self.assertEqual(self.request(path)["status"], 404)
         self.assertNotIn(path, self.request("/history")["body"])
+
+    def test_brew_grinder_is_saved_and_copied_separately_from_grind_setting(self):
+        self.assertIn('name="grinder_used"', self.request("/brews/new")["body"])
+        self.assertNotIn('name="grinder_used"', self.request("/recipes/new")["body"])
+        stored = self.log(grinder="18 clicks", grinder_used="  Hand grinder  ")
+        self.assertEqual(stored["status"], 303)
+        path = stored["headers"]["Location"]
+        self.app = JournalApp(self.path)
+        self.client = validator(self.app)
+        stored_detail = self.request(path)["body"]
+        self.assertIn("Grinder used</dt><dd>Hand grinder", stored_detail)
+        self.assertIn("Grinder setting</dt><dd>18 clicks", stored_detail)
+        for mode in ("edit", "repeat"):
+            form = self.request(f"{path}/{mode}")["body"]
+            self.assertIn('name="grinder_used" type="text" value="Hand grinder"', form)
+            self.assertIn('name="grinder" type="text" value="18 clicks"', form)
+        updated = self.request(path + "/edit", {
+            "bean_id": self.bean_id, "method": "espresso", "brewed_at": "2026-12-12T11:10",
+            "grinder": "18 clicks", "grinder_used": "",
+        })
+        self.assertEqual(updated["status"], 303)
+        self.assertNotIn("Grinder used</dt>", self.request(path)["body"])
 
     def test_save_recipe_and_start_new_brew(self):
         self.assertIn('<a href="/recipes" aria-current="page">Recipes</a>', self.request("/recipes")["body"])
@@ -410,9 +448,11 @@ class JournalTests(unittest.TestCase):
         with connect(self.path) as db:
             legacy_schema = SCHEMA.replace(f",\n    {BEAN_PROFILE_SCHEMA}", "").replace(
                 "bean_id INTEGER REFERENCES beans(id)", "bean_id INTEGER NOT NULL REFERENCES beans(id)"
-            )
+            ).replace(f"    {GRINDER_USED_COLUMN},\n", "")
             db.executescript(legacy_schema)
             db.execute("INSERT INTO beans (id, name) VALUES (1, 'Existing bean')")
+            db.execute("""INSERT INTO brews (id, bean_id, method, brewed_at, grinder)
+                          VALUES (1, 1, 'pour-over', '2026-12-12T11:10+00:00', '5')""")
             db.execute("""INSERT INTO recipes (id, name, bean_id, method, dose, grinder, dripper)
                           VALUES (7, 'Existing recipe', 1, 'pour-over', 20, '5', 'V60')""")
             db.execute("INSERT INTO pour_over_settings VALUES (7, 15, 'Medium')")
@@ -426,6 +466,9 @@ class JournalTests(unittest.TestCase):
         self.assertIn("Pour gently", detail)
         self.assertNotIn("Existing bean", detail)
         self.assertIn("Existing bean", self.request("/beans")["body"])
+        older_brew = self.request("/brews/1")["body"]
+        self.assertIn("Grinder setting</dt><dd>5", older_brew)
+        self.assertNotIn("Grinder used</dt>", older_brew)
         self.assertEqual(self.request("/recipes/new", {"recipe_name": "New recipe", "method": "espresso"})["status"], 303)
         with connect(self.path) as db:
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])

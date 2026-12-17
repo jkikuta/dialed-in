@@ -113,13 +113,14 @@ class JournalApp:
         if path == "/history":
             beans = bean_rows(db, include_archived=True)
             bean_id = query.get("bean", "")
-            if bean_id not in {str(bean["id"]) for bean in beans}:
-                bean_id = ""
+            selected_bean = next((bean for bean in beans if str(bean["id"]) == bean_id), None)
+            bean_id = str(selected_bean["id"]) if selected_bean is not None else ""
+            removed_bean = selected_bean["name"] if selected_bean is not None and selected_bean["archived"] else ""
             method = query.get("method", "")
             if method not in METHODS:
                 method = ""
             groups = group_by_day(brew_rows(db, bean_id=bean_id or None, method=method or None))
-            return Response(views.history(groups, beans, bean_id, method))
+            return Response(views.history(groups, beans, bean_id, method, removed_bean=removed_bean))
         if path == "/beans":
             return Response(views.beans_page(bean_rows(db)))
         if path == "/beans/new":
@@ -287,6 +288,8 @@ class JournalApp:
         adding = fields.get("action") == "add-bean"
         brew_id = brew["id"] if brew is not None else None
         retained_bean_id = brew["bean_id"] if brew is not None else None
+        if brew is not None and brew["bean_archived"] and fields.get("bean_id") == "keep":
+            fields["bean_id"] = str(retained_bean_id)
         beans = bean_rows(db, retained_bean_id=retained_bean_id)
         try:
             if adding:

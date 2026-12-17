@@ -19,6 +19,7 @@ NUMBERS = {
     "water_grams": "Water poured",
 }
 RECIPE_NAME_LIMIT = 120
+GRINDER_NAME_LIMIT = 120
 GRIND_SIZES = ("Extra coarse", "Coarse", "Medium-coarse", "Medium", "Medium-fine", "Fine", "Extra fine")
 STEP_FIELDS = ("title", "instructions", "start_seconds", "water_grams")
 STEP_INPUTS = tuple(f"step_{field}" for field in STEP_FIELDS)
@@ -27,7 +28,9 @@ RECIPE_FIELDS = (
     "method", "dose", "grinder", "duration", "temperature",
     "yield_grams", "water_grams", "dripper",
 )
-BREW_FIELDS = ("bean_id", *RECIPE_FIELDS, "brewed_at", "impression", "notes", *ATTRIBUTES)
+BREW_SETUP_FIELDS = ("bean_id", *RECIPE_FIELDS, "grinder_used")
+BREW_FIELDS = (*BREW_SETUP_FIELDS, "brewed_at", "impression", "notes", *ATTRIBUTES)
+GRINDER_USED_COLUMN = "grinder_used TEXT NOT NULL DEFAULT ''"
 BEAN_FIELDS = ("name", "roaster", "roast_date", "roast_level", "tasting_notes", "origin")
 BEAN_PROFILE_COLUMNS = {
     "roast_level": "TEXT NOT NULL DEFAULT ''",
@@ -64,6 +67,7 @@ CREATE TABLE IF NOT EXISTS brews (
     brewed_at TEXT NOT NULL,
     dose REAL,
     grinder TEXT NOT NULL DEFAULT '',
+    {GRINDER_USED_COLUMN},
     duration REAL,
     temperature REAL,
     yield_grams REAL,
@@ -130,6 +134,8 @@ def initialize_schema(db):
         for name, definition in BEAN_PROFILE_COLUMNS.items():
             if name not in bean_columns:
                 db.execute(f"ALTER TABLE beans ADD COLUMN {name} {definition}")
+        if not db.execute("SELECT 1 FROM pragma_table_info('brews') WHERE name = 'grinder_used'").fetchone():
+            db.execute(f"ALTER TABLE brews ADD COLUMN {GRINDER_USED_COLUMN}")
 
     required_bean = '''SELECT 1 FROM pragma_table_info('recipes') WHERE name = 'bean_id' AND "notnull"'''
     if db.execute(required_bean).fetchone() is None:
@@ -257,9 +263,14 @@ def validate_brew(form, db, *, retained_bean_id=None):
     if impression and impression not in IMPRESSIONS:
         raise InvalidForm("Choose an available tasting impression.")
 
+    grinder_used = form.get("grinder_used", "").strip()
+    if len(grinder_used) > GRINDER_NAME_LIMIT:
+        raise InvalidForm(f"Use {GRINDER_NAME_LIMIT} characters or fewer for the grinder name.")
+
     values.update(
         bean_id=int(bean_id),
         brewed_at=utc_time.isoformat(timespec="minutes"),
+        grinder_used=grinder_used,
         impression=impression,
         notes=form.get("notes", "").strip(),
     )
@@ -437,8 +448,8 @@ def scale_recipe(recipe, steps, scale_by, amount):
 
 
 def brew_from_recipe(recipe, steps=()):
-    values = form_values(recipe, repeat=True)
-    values["bean_id"] = ""
+    values = form_values()
+    values.update({key: "" if recipe[key] is None else str(recipe[key]) for key in RECIPE_FIELDS})
     if recipe["method"] == "pour-over":
         values["grinder"] = values["grinder"] or recipe["grind_size"] or ""
         if not values["water_grams"]:
@@ -451,7 +462,7 @@ def brew_from_recipe(recipe, steps=()):
 def form_values(brew=None, *, repeat=False):
     values = {key: "" for key in BREW_FIELDS}
     if brew is not None:
-        fields = ("bean_id", *RECIPE_FIELDS) if repeat else BREW_FIELDS
+        fields = BREW_SETUP_FIELDS if repeat else BREW_FIELDS
         values.update({key: "" if brew[key] is None else str(brew[key]) for key in fields})
     if brew is None or repeat:
         values["brewed_at"] = datetime.now().isoformat(timespec="minutes")
