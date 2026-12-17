@@ -32,17 +32,23 @@ def time_label(brew):
     return local_datetime(brew["brewed_at"]).strftime("%I:%M %p").lstrip("0")
 
 
-def layout(title, section, content):
+def layout(title, section, content, *, spread=False):
     navigation = []
     for label, url in (("Today", "/"), ("Journal", "/history"), ("Recipes", "/recipes"), ("Beans", "/beans")):
         current = ' aria-current="page"' if label == section else ""
         navigation.append(f'<a href="{url}"{current}>{label}</a>')
+    notebook_class = "notebook notebook-spread" if spread else "notebook"
+    facing_page = ""
+    if spread:
+        facing_page = """<div class="facing-page" aria-hidden="true">
+            <img src="/static/coffee-branch.webp" alt="" width="768" height="768" loading="lazy">
+        </div>"""
     return f"""<!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f6f3ed">
+    <meta name="theme-color" content="#e9ddc9">
     <title>{h(title)} · Dialed In</title>
     <link rel="icon" href="/static/coffee-bean.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/static/journal.css">
@@ -50,11 +56,16 @@ def layout(title, section, content):
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
-    <header class="sidebar">
-        <a class="brand" href="/"><img class="brand-mark" src="/static/coffee-bean.svg" alt="" width="24" height="24">Dialed In</a>
-        <nav aria-label="Main navigation">{''.join(navigation)}</nav>
-    </header>
-    <main id="main">{content}</main>
+    <div class="journal-shell">
+        <header class="masthead">
+            <a class="brand" href="/"><img class="brand-mark" src="/static/coffee-bean.svg" alt="" width="32" height="32">Dialed In</a>
+            <nav class="tabs" aria-label="Main navigation">{''.join(navigation)}</nav>
+        </header>
+        <main id="main" class="{notebook_class}" tabindex="-1">
+            <div class="notebook-page">{content}</div>
+            {facing_page}
+        </main>
+    </div>
 </body>
 </html>"""
 
@@ -137,15 +148,17 @@ def brew_list(brews):
 
 def day_sections(groups):
     return "".join(
-        f'<section class="day"><h2>{h(date_label(day, weekday=True))}</h2>{brew_list(brews)}</section>'
+        f'<section class="day"><h2><time datetime="{day.isoformat()}">'
+        f'{h(date_label(day, weekday=True))}</time></h2>{brew_list(brews)}</section>'
         for day, brews in groups
     )
 
 
 def today(brews, day):
-    title = header("Today", date_label(day, weekday=True), link("+ Log brew", "/brews/new"))
+    date_line = f'<p class="entry-date"><time datetime="{day.isoformat()}">{h(date_label(day, weekday=True))}</time></p>'
+    title = header("Today", action=link("+ Log brew", "/brews/new"))
     entries = brew_list(brews) if brews else empty("No brews logged today.")
-    return layout("Today", "Today", title + entries)
+    return layout("Today", "Today", f'{date_line}{title}<div class="daily-log">{entries}</div>', spread=True)
 
 
 def history(groups, beans, selected_bean, method, *, removed_bean=""):

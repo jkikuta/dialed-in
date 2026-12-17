@@ -21,6 +21,7 @@ from journal import (
 ROOT = Path(__file__).resolve().parent
 STATIC_TYPES = {
     "/static/coffee-bean.svg": "image/svg+xml",
+    "/static/coffee-branch.webp": "image/webp",
     "/static/journal.css": "text/css; charset=utf-8",
     "/static/journal.js": "text/javascript; charset=utf-8",
 }
