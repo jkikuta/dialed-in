@@ -9,7 +9,8 @@
     --accent: #873d27;
     --accent-hover: #6d2e1b;
     --focus: #285d65;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: Optima, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-weight: 400;
     line-height: 1.5;
     background: var(--background);
     color: var(--ink);
@@ -19,6 +20,7 @@
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 0; }
 h1, h2, p, figure, dl, dd { margin: 0; }
+h1, h2, strong { font-weight: inherit; }
 a { color: inherit; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -48,7 +50,6 @@ button, input, textarea, select { font: inherit; color: inherit; }
     gap: .75rem;
     align-items: center;
     text-decoration: none;
-    font-family: Georgia, serif;
     font-size: 1.26rem;
     white-space: nowrap;
 }
@@ -78,7 +79,6 @@ nav a {
     border-radius: .5rem;
     color: var(--muted);
     font-size: .94rem;
-    font-weight: 600;
     text-decoration: none;
 }
 nav a:hover { background: #e8dfd2; }
@@ -101,13 +101,14 @@ main {
 }
 .page-header > div { min-width: 0; }
 h1 {
-    font: 400 clamp(2.4rem, 5.2vw, 4.5rem)/1.03 Georgia, serif;
-    letter-spacing: -.045em;
+    font-size: clamp(2.4rem, 5.2vw, 4.5rem);
+    line-height: 1.03;
+    letter-spacing: -.025em;
     overflow-wrap: anywhere;
 }
-h2 { font-size: 1.1rem; font-weight: 650; letter-spacing: -.015em; }
+h2 { font-size: 1.2rem; letter-spacing: -.015em; }
 .page-meta { margin-top: .45rem; color: var(--muted); overflow-wrap: anywhere; }
-.back { display: inline-block; margin-bottom: .7rem; color: var(--accent); font-weight: 600; font-size: .9rem; text-decoration: none; }
+.back { display: inline-block; margin-bottom: .7rem; color: var(--accent); font-size: .9rem; text-decoration: none; }
 .back:hover { text-decoration: underline; }
 .actions, .form-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
 
@@ -120,7 +121,6 @@ h2 { font-size: 1.1rem; font-weight: 650; letter-spacing: -.015em; }
     border: 1px solid transparent;
     border-radius: .48rem;
     font-size: .93rem;
-    font-weight: 650;
     text-decoration: none;
     text-align: center;
     cursor: pointer;
@@ -163,11 +163,11 @@ main > h2 + .empty { margin-top: .65rem; }
 .brew-row time, .ratio-small { font-size: .86rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-name { display: grid; overflow-wrap: anywhere; }
 .support { color: var(--muted); font-size: .89rem; }
-.method { font-size: .78rem; font-weight: 620; padding: .15rem .55rem; border-radius: 1rem; background: #eee0d5; color: #673c2a; }
+.method { font-size: .78rem; padding: .15rem .55rem; border-radius: 1rem; background: #eee0d5; color: #673c2a; }
 .method.pour-over { background: #e6e9dc; color: #405131; }
 .chevron { grid-column: -2; color: var(--muted); text-align: right; font-size: 1.3rem; }
 
-label { display: grid; align-content: start; gap: .35rem; font-size: .91rem; font-weight: 580; min-width: 0; }
+label { display: grid; align-content: start; gap: .35rem; font-size: .91rem; min-width: 0; }
 input, textarea, select {
     width: 100%;
     min-width: 0;
@@ -183,15 +183,16 @@ textarea { resize: vertical; }
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .65rem; margin-bottom: 1.55rem; }
 .filters label { flex: 0 1 13.5rem; }
 .field-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.bean-tasting-notes { grid-column: 1 / -1; }
 .method-fields { display: contents; }
 .inline-bean { margin-top: 1rem; }
-summary { width: fit-content; min-height: 2rem; cursor: pointer; color: var(--accent); font-weight: 600; }
+summary { width: fit-content; min-height: 2rem; cursor: pointer; color: var(--accent); }
 .inline-bean[open] { padding: .85rem; background: var(--background); border-radius: .45rem; }
 .inline-bean .field-grid { margin: .55rem 0 .8rem; }
 .ratio-preview { margin-top: .9rem; color: var(--muted); }
-.ratio-preview output { color: var(--ink); font-weight: 650; margin-left: .4rem; }
+.ratio-preview output { color: var(--ink); margin-left: .4rem; }
 .form-actions { margin-top: 1.2rem; }
-.optional { font-size: .81rem; font-weight: 450; color: var(--muted); margin-left: .45rem; }
+.optional { font-size: .81rem; color: var(--muted); margin-left: .45rem; }
 .error { margin: 0 0 1rem; padding: .8rem 1rem; color: #802e22; background: #f6e4de; border-radius: .45rem; }
 .hint { font-size: .88rem; color: var(--muted); margin-bottom: .8rem; }
 .tasting-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
@@ -204,7 +205,6 @@ canvas { display: block; width: 100%; height: auto; }
 .axis {
     position: absolute;
     font-size: clamp(.66rem, 1.5vw, .88rem);
-    font-weight: 620;
     color: var(--muted);
     transform: translate(-50%, -50%);
     line-height: 1.1;
@@ -217,9 +217,23 @@ canvas { display: block; width: 100%; height: auto; }
 .chart-values { font-size: .84rem; color: var(--muted); text-align: center; }
 .recipe { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr)); gap: 1rem; }
 .recipe dt { color: var(--muted); font-size: .85rem; }
-.recipe dd { font-weight: 620; overflow-wrap: anywhere; }
+.recipe dd { overflow-wrap: anywhere; }
+.brew-step {
+    min-width: 0;
+    margin: 0 0 .9rem;
+    padding: .85rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+}
+.brew-step legend { padding: 0 .35rem; }
+.brew-step .field-grid { margin-bottom: .75rem; }
+.brew-step .quiet { margin-top: .35rem; }
+.recipe-steps { margin: 0; padding-inline-start: 1.6rem; }
+.recipe-steps li { padding-inline-start: .35rem; overflow-wrap: anywhere; }
+.recipe-steps li + li { margin-top: .7rem; }
+.step-instructions { white-space: pre-wrap; }
 .notes { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.impression { margin-bottom: .6rem; font-weight: 620; }
+.impression { margin-bottom: .6rem; }
 .delete { margin-top: 1.5rem; }
 .delete p { margin-bottom: .55rem; }
 

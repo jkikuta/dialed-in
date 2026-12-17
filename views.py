@@ -3,7 +3,10 @@
 from datetime import date
 from html import escape
 
-from journal import ATTRIBUTES, IMPRESSIONS, METHODS, brew_ratio, local_datetime
+from journal import (
+    ATTRIBUTES, GRIND_SIZES, IMPRESSIONS, MAX_STEPS, METHODS, RECIPE_NAME_LIMIT, ROAST_LEVELS,
+    brew_ratio, local_datetime, recipe_water_grams,
+)
 
 
 def h(value):
@@ -22,7 +25,7 @@ def time_label(brew):
 
 def layout(title, section, content):
     navigation = []
-    for label, url in (("Today", "/"), ("History", "/history"), ("Beans", "/beans")):
+    for label, url in (("Today", "/"), ("Journal", "/history"), ("Recipes", "/recipes"), ("Beans", "/beans")):
         current = ' aria-current="page"' if label == section else ""
         navigation.append(f'<a href="{url}"{current}>{label}</a>')
     return f"""<!doctype html>
@@ -82,13 +85,15 @@ def method_options(current, prompt):
 
 
 def bean_options(beans, current, prompt):
-    return option("", prompt, current) + "".join(
-        option(
-            bean["id"],
-            f'{bean["name"]} · {bean["roaster"]}' if bean["roaster"] else bean["name"],
-            current,
-        ) for bean in beans
-    )
+    options = [option("", prompt, current)]
+    for bean in beans:
+        labels = [bean["name"]]
+        if bean["roaster"]:
+            labels.append(bean["roaster"])
+        if bean["archived"]:
+            labels.append("Removed")
+        options.append(option(bean["id"], " · ".join(labels), current))
+    return "".join(options)
 
 
 def input_field(label, name, values, *, kind="text", attrs=""):
@@ -145,26 +150,129 @@ def history(groups, beans, selected_bean, method):
         {link('Clear', '/history', style='quiet') if selected_bean or method else ''}
     </form>"""
     entries = day_sections(groups) if groups else empty("No brews match these filters." if selected_bean or method else "No brews logged yet.")
-    return layout("History", "History", header("History") + filters + entries)
+    return layout("Journal", "Journal", header("Journal") + filters + entries)
+
+
+def recipes_page(recipes):
+    rows = []
+    for recipe in recipes:
+        description = METHODS[recipe["method"]]
+        rows.append(f"""<li><a class="bean-row" href="/recipes/{recipe['id']}">
+            <span class="row-name"><strong>{h(recipe['name'])}</strong><span class="support">{h(description)}</span></span>
+            <span class="chevron" aria-hidden="true">›</span>
+        </a></li>""")
+    if rows:
+        entries = f'<ul class="rows" role="list">{"".join(rows)}</ul>'
+    else:
+        entries = empty("No saved recipes yet.")
+    title = header("Recipes", action=link("+ New recipe", "/recipes/new"))
+    return layout("Recipes", "Recipes", title + entries)
+
+
+def recipe_name_field(values):
+    return input_field("Recipe name", "recipe_name", values, attrs=f'required maxlength="{RECIPE_NAME_LIMIT}"')
+
+
+def recipe_step_row(step, number):
+    title = step.get("title") or ""
+    instructions = step.get("instructions") or ""
+    start = step.get("start_seconds")
+    water = step.get("water_grams")
+    return f"""<fieldset class="brew-step" data-step>
+        <legend>Step <span data-step-number>{number}</span></legend>
+        <div class="field-grid">
+            <label>Title <input name="step_title" value="{h(title)}" maxlength="120" placeholder="e.g. Bloom"></label>
+            <label>Start time (s) <input name="step_start_seconds" type="number" min="0" step="1" value="{h(start if start is not None else '')}"></label>
+            <label>Water for this step (g) <input name="step_water_grams" inputmode="decimal" value="{h(water if water is not None else '')}" maxlength="40"></label>
+        </div>
+        <label>Instructions <textarea name="step_instructions" rows="2" maxlength="1000">{h(instructions)}</textarea></label>
+        <button class="button quiet" type="button" data-remove-step aria-label="Remove step {number}">Remove step</button>
+    </fieldset>"""
+
+
+def recipe_form(values, token, *, recipe_id=None, steps=(), error=""):
+    title = "New recipe" if recipe_id is None else "Edit recipe"
+    url = "/recipes/new" if recipe_id is None else f"/recipes/{recipe_id}/edit"
+    back = back_link("Recipes", "/recipes") if recipe_id is None else back_link("Recipe", f"/recipes/{recipe_id}")
+    rows = "".join(recipe_step_row(dict(step), number) for number, step in enumerate(steps or ({},), start=1))
+    form = f"""<form action="{url}" method="post" data-recipe-settings>
+        <input type="hidden" name="token" value="{h(token)}">
+        {message(error)}
+        <section class="panel">
+            <h2>Recipe details</h2>
+            <div class="field-grid">
+                {recipe_name_field(values)}
+                {method_field(values)}
+            </div>
+        </section>
+        {recipe_settings(values, saved_recipe=True)}
+        <section class="panel" data-method="pour-over" data-recipe-steps data-max-steps="{MAX_STEPS}">
+            <h2>Brew steps <span class="optional">Optional</span></h2>
+            <p class="hint">Start times are seconds from the start of the brew. Water amounts are for each individual pour.</p>
+            <div data-step-list>{rows}</div>
+            <template data-step-template>{recipe_step_row({}, 1)}</template>
+            <button class="button secondary" type="button" data-add-step>+ Add step</button>
+        </section>
+        <div class="form-actions"><button class="button primary">Save recipe</button></div>
+    </form>"""
+    return layout(title, "Recipes", header(title, back=back) + form)
+
+
+def save_recipe_form(brew, name, token, error=""):
+    brew_url = f"/brews/{brew['id']}"
+    subtitle = METHODS[brew["method"]]
+    content = header("Save as recipe", subtitle, back=back_link("Brew", brew_url))
+    content += f"""<form class="panel" method="post" action="{brew_url}/save-recipe">
+        <input type="hidden" name="token" value="{h(token)}">
+        {message(error)}
+        {recipe_name_field({'recipe_name': name})}
+        <div class="form-actions"><button class="button primary">Save recipe</button></div>
+    </form>"""
+    return layout("Save as recipe", "Journal", content)
 
 
 def bean_fields(values):
+    roast_level = values.get("bean_roast_level", "")
+    roast_options = option("", "Choose a roast level", roast_level) + "".join(
+        option(level, level, roast_level) for level in ROAST_LEVELS
+    )
     return f"""<div class="field-grid">
         {input_field('Bean name', 'bean_name', values, attrs='maxlength="120"')}
         {input_field('Roaster', 'bean_roaster', values, attrs='maxlength="120"')}
         {input_field('Roast date', 'bean_roast_date', values, kind='date')}
+        <label for="bean_roast_level">Roast level
+            <select id="bean_roast_level" name="bean_roast_level">{roast_options}</select>
+        </label>
+        <label class="bean-tasting-notes" for="bean_tasting_notes">Tasting notes
+            <textarea id="bean_tasting_notes" name="bean_tasting_notes" rows="3" maxlength="4000">{h(values.get('bean_tasting_notes', ''))}</textarea>
+        </label>
     </div>"""
+
+
+def method_field(values):
+    return f"""<label for="method">Method
+        <select id="method" name="method" required>{method_options(values.get('method', ''), 'Choose a method')}</select>
+    </label>"""
+
+
+def inline_bean_fields(values, *, expanded):
+    return f"""<details class="inline-bean"{' open' if expanded else ''}>
+        <summary>Add a bean</summary>
+        {bean_fields(values)}
+        <button class="button secondary" name="action" value="add-bean" formnovalidate>Add and select bean</button>
+    </details>"""
 
 
 def beans_page(beans):
     rows = []
     for bean in beans:
-        roaster = f'<span class="support">{h(bean["roaster"])}</span>' if bean["roaster"] else ""
+        description = " · ".join(part for part in (bean["roaster"], bean["roast_level"]) if part)
+        subtitle = f'<span class="support">{h(description)}</span>' if description else ""
         rows.append(f"""<li><a class="bean-row" href="/beans/{bean['id']}">
-            <span class="row-name"><strong>{h(bean['name'])}</strong>{roaster}</span>
+            <span class="row-name"><strong>{h(bean['name'])}</strong>{subtitle}</span>
             <span class="chevron" aria-hidden="true">›</span>
         </a></li>""")
-    entries = f'<ul class="rows" role="list">{"".join(rows)}</ul>' if rows else empty("No beans added yet.")
+    entries = f'<ul class="rows" role="list">{"".join(rows)}</ul>' if rows else empty("No saved beans.")
     return layout("Beans", "Beans", header("Beans", action=link("+ Add bean", "/beans/new")) + entries)
 
 
@@ -178,12 +286,33 @@ def bean_form(values, token, error=""):
     return layout("Add bean", "Beans", content)
 
 
-def bean_detail(bean, groups):
-    subtitle = [bean["roaster"]] if bean["roaster"] else []
+def bean_detail(bean, groups, token, error=""):
+    subtitle = [part for part in (bean["roaster"], bean["roast_level"]) if part]
     if bean["roast_date"]:
         subtitle.append(f'Roasted {date_label(date.fromisoformat(bean["roast_date"]))}')
-    content = header(bean["name"], " · ".join(subtitle), back=back_link("Beans", "/beans"))
+    bean_url = f"/beans/{bean['id']}"
+    restore = ""
+    if bean["archived"]:
+        restore = f"""<form method="post" action="{bean_url}/restore">
+            <input type="hidden" name="token" value="{h(token)}">
+            <button class="button secondary" type="submit">Restore bean</button>
+        </form>"""
+    content = header(bean["name"], " · ".join(subtitle), restore, back_link("Beans", "/beans"))
+    content += message(error)
+    if bean["archived"]:
+        content += '<p class="hint" role="status">Removed from saved beans.</p>'
+    if bean["tasting_notes"]:
+        content += f'<section class="panel"><h2>Tasting notes</h2><p class="notes">{h(bean["tasting_notes"])}</p></section>'
     content += '<h2>Brews</h2>' + (day_sections(groups) if groups else empty("No brews logged for this bean."))
+    if not bean["archived"]:
+        content += f"""<details class="delete">
+            <summary>Remove bean</summary>
+            <p>Remove this bean from your saved beans? Past brews will stay in your journal.</p>
+            <form method="post" action="{bean_url}/remove">
+                <input type="hidden" name="token" value="{h(token)}">
+                <button class="button danger" type="submit">Confirm removal</button>
+            </form>
+        </details>"""
     return layout(bean["name"], "Beans", content)
 
 
@@ -217,19 +346,50 @@ def flavor_controls(values):
     )
 
 
-def brew_form(values, beans, token, *, brew_id=None, error="", adding=False):
+def recipe_settings(values, *, saved_recipe=False):
+    numeric = 'inputmode="decimal" maxlength="40"'
+    pour_over_fields = ""
+    if saved_recipe:
+        grind_options = option("", "Choose a grind size", values.get("grind_size", "")) + "".join(
+            option(size, size, values.get("grind_size", "")) for size in GRIND_SIZES
+        )
+        pour_over_fields = f"""<div class="method-fields" data-method="pour-over">
+            {input_field('Coffee-to-water ratio', 'water_ratio', values, attrs='placeholder="1:15" maxlength="40"')}
+            <label for="grind_size">Grind size
+                <select id="grind_size" name="grind_size">{grind_options}</select>
+            </label>
+        </div>"""
+    return f"""<section class="panel">
+        <h2>Recipe settings <span class="optional">Optional</span></h2>
+        <div class="field-grid">
+            {pour_over_fields}
+            {input_field('Coffee dose (g)', 'dose', values, attrs=numeric)}
+            {input_field('Grinder setting', 'grinder', values, attrs='maxlength="120"')}
+            {input_field('Brew duration (s)', 'duration', values, attrs=numeric)}
+            {input_field('Water temperature (°C)', 'temperature', values, attrs=numeric)}
+            <div class="method-fields" data-method="espresso">
+                {input_field('Beverage yield (g)', 'yield_grams', values, attrs=numeric)}
+            </div>
+            <div class="method-fields" data-method="pour-over">
+                {input_field('Water poured (g)', 'water_grams', values, attrs=numeric)}
+                {input_field('Dripper', 'dripper', values, attrs='maxlength="120"')}
+            </div>
+        </div>
+        <p class="ratio-preview" hidden>Ratio <output id="ratio-value" for="dose yield_grams water_grams"></output></p>
+    </section>"""
+
+
+def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, error="", adding=False):
     editing = brew_id is not None
     title = "Edit brew" if editing else "Log brew"
-    url = f"/brews/{brew_id}/edit" if editing else "/brews/new"
-    back = back_link("Brew", f"/brews/{brew_id}") if editing else back_link("Today", "/")
-    bean_panel = f"""<details class="inline-bean"{' open' if adding or not beans else ''}>
-        <summary>Add a bean</summary>
-        {bean_fields(values)}
-        <button class="button secondary" name="action" value="add-bean" formnovalidate>Add and select bean</button>
-    </details>"""
-    numeric = 'inputmode="decimal" maxlength="40"'
+    if editing:
+        section, url, back = "Journal", f"/brews/{brew_id}/edit", back_link("Brew", f"/brews/{brew_id}")
+    elif recipe_id is not None:
+        section, url, back = "Recipes", f"/recipes/{recipe_id}/brew", back_link("Recipe", f"/recipes/{recipe_id}")
+    else:
+        section, url, back = "Today", "/brews/new", back_link("Today", "/")
     content = header(title, back=back)
-    content += f"""<form class="brew-form" action="{url}" method="post">
+    content += f"""<form class="brew-form" action="{url}" method="post" data-recipe-settings>
         <input type="hidden" name="token" value="{h(token)}">
         <button type="submit" name="action" value="save-brew" hidden aria-hidden="true" tabindex="-1"></button>
         {message(error)}
@@ -239,30 +399,12 @@ def brew_form(values, beans, token, *, brew_id=None, error="", adding=False):
                 <label for="bean_id">Bean
                     <select id="bean_id" name="bean_id" required>{bean_options(beans, values.get('bean_id', ''), 'Choose a bean')}</select>
                 </label>
-                <label for="method">Method
-                    <select id="method" name="method" required>{method_options(values.get('method', ''), 'Choose a method')}</select>
-                </label>
+                {method_field(values)}
                 {input_field('Date and time', 'brewed_at', values, kind='datetime-local', attrs='required')}
             </div>
-            {bean_panel}
+            {inline_bean_fields(values, expanded=adding or not beans)}
         </section>
-        <section class="panel">
-            <h2>Recipe <span class="optional">Optional</span></h2>
-            <div class="field-grid">
-                {input_field('Coffee dose (g)', 'dose', values, attrs=numeric)}
-                {input_field('Grinder setting', 'grinder', values, attrs='maxlength="120"')}
-                {input_field('Brew duration (s)', 'duration', values, attrs=numeric)}
-                {input_field('Water temperature (°C)', 'temperature', values, attrs=numeric)}
-                <div class="method-fields" data-method="espresso">
-                    {input_field('Beverage yield (g)', 'yield_grams', values, attrs=numeric)}
-                </div>
-                <div class="method-fields" data-method="pour-over">
-                    {input_field('Water poured (g)', 'water_grams', values, attrs=numeric)}
-                    {input_field('Dripper', 'dripper', values, attrs='maxlength="120"')}
-                </div>
-            </div>
-            <p class="ratio-preview" hidden>Ratio <output id="ratio-value" for="dose yield_grams water_grams"></output></p>
-        </section>
+        {recipe_settings(values)}
         <section class="panel">
             <h2>Tasting <span class="optional">Optional</span></h2>
             <div class="tasting-layout">
@@ -286,28 +428,78 @@ def brew_form(values, beans, token, *, brew_id=None, error="", adding=False):
         </section>
         <div class="form-actions"><button class="button primary" name="action" value="save-brew">Save brew</button></div>
     </form>"""
-    return layout(title, "History" if editing else "Today", content)
+    return layout(title, section, content)
 
 
-def recipe_entries(brew):
+def recipe_entries(brew, *, saved_recipe=False):
     entries = [
         ("Coffee dose", brew["dose"], " g"),
         ("Grinder setting", brew["grinder"], ""),
         ("Brew duration", brew["duration"], " s"),
         ("Water temperature", brew["temperature"], " °C"),
     ]
+    pour_over_recipe = saved_recipe and brew["method"] == "pour-over"
     if brew["method"] == "espresso":
         entries.append(("Beverage yield", brew["yield_grams"], " g"))
     else:
-        entries.extend([("Water poured", brew["water_grams"], " g"), ("Dripper", brew["dripper"], "")])
-    ratio = ratio_label(brew_ratio(brew["dose"], brew_output(brew)))
-    if ratio:
+        water = recipe_water_grams(brew) if pour_over_recipe else brew["water_grams"]
+        entries.extend([("Water poured", water, " g"), ("Dripper", brew["dripper"], "")])
+    ratio = brew_ratio(brew["dose"], brew_output(brew))
+    if pour_over_recipe:
+        ratio = brew["water_ratio"] or ratio
+        if brew["grind_size"]:
+            entries.insert(0, ("Grind size", brew["grind_size"], ""))
+        if ratio is not None:
+            entries.insert(0, ("Coffee-to-water ratio", ratio_label(ratio), ""))
+    elif ratio is not None:
         label = "Coffee-to-yield ratio" if brew["method"] == "espresso" else "Coffee-to-water ratio"
-        entries.append((label, ratio, ""))
+        entries.append((label, ratio_label(ratio), ""))
     return "".join(
         f"<div><dt>{h(label)}</dt><dd>{h(format(value, '.12g') if isinstance(value, float) else value)}{unit}</dd></div>"
         for label, value, unit in entries if value is not None and value != ""
     )
+
+
+def recipe_step_list(steps):
+    if not steps:
+        return ""
+    rows = []
+    for step in steps:
+        title = f'<strong>{h(step["title"])}</strong>' if step["title"] else ""
+        start = step["start_seconds"]
+        water = step["water_grams"]
+        details = []
+        if start is not None:
+            minutes, seconds = divmod(start, 60)
+            details.append(f"Start at {minutes}:{seconds:02d}")
+        if water is not None:
+            details.append(f"{water:.12g} g water")
+        summary = f'<p class="support">{h(" · ".join(details))}</p>' if details else ""
+        instructions = f'<p class="step-instructions">{h(step["instructions"])}</p>' if step["instructions"] else ""
+        rows.append(f"<li>{title}{summary}{instructions}</li>")
+    return f'<section class="panel"><h2>Brew steps</h2><ol class="recipe-steps">{"".join(rows)}</ol></section>'
+
+
+def recipe_detail(recipe, token, error="", *, steps=()):
+    recipe_url = f"/recipes/{recipe['id']}"
+    name = recipe["name"]
+    subtitle = METHODS[recipe["method"]]
+    actions = f'<div class="actions">{link("Edit recipe", f"{recipe_url}/edit", style="secondary")}{link("Log brew", f"{recipe_url}/brew")}</div>'
+    content = header(name, subtitle, actions, back_link("Recipes", "/recipes"))
+    content += message(error)
+    entries = recipe_entries(recipe, saved_recipe=True)
+    if entries:
+        content += f'<section class="panel"><h2>Recipe settings</h2><dl class="recipe">{entries}</dl></section>'
+    content += recipe_step_list(steps)
+    content += f"""<details class="delete">
+        <summary>Delete recipe</summary>
+        <p>Remove this saved recipe?</p>
+        <form method="post" action="{recipe_url}/delete">
+            <input type="hidden" name="token" value="{h(token)}">
+            <button class="button danger" type="submit">Confirm delete</button>
+        </form>
+    </details>"""
+    return layout(name, "Recipes", content)
 
 
 def brew_detail(brew, token, error=""):
@@ -317,9 +509,10 @@ def brew_detail(brew, token, error=""):
     subtitle = f"{METHODS[brew['method']]} · {date_label(day)} · {time_label(brew)}"
     actions = f"""<div class="actions">
         {link('Edit brew', f'/brews/{brew_id}/edit', style='secondary')}
+        {link('Save as recipe', f'/brews/{brew_id}/save-recipe', style='secondary')}
         {link('Brew again', f'/brews/{brew_id}/repeat')}
     </div>"""
-    content = header(name, subtitle, actions, back_link("History", "/history"))
+    content = header(name, subtitle, actions, back_link("Journal", "/history"))
     content += message(error)
     recipe = recipe_entries(brew)
     if recipe:
@@ -337,4 +530,4 @@ def brew_detail(brew, token, error=""):
             <button class="button danger" type="submit">Confirm delete</button>
         </form>
     </details>"""
-    return layout(name, "History", content)
+    return layout(name, "Journal", content)

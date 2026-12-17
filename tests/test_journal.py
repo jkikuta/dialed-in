@@ -10,7 +10,7 @@ from wsgiref.util import setup_testing_defaults
 from wsgiref.validate import validator
 
 from app import JournalApp
-from journal import brew_ratio, brew_rows, connect, group_by_day
+from journal import BEAN_PROFILE_SCHEMA, SCHEMA, brew_ratio, brew_rows, connect, group_by_day
 
 
 class RatioTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class JournalTests(unittest.TestCase):
         setup_testing_defaults(environ)
         environ.update(PATH_INFO=route, QUERY_STRING=query, HTTP_HOST="localhost")
         if fields is not None:
-            body = urlencode({"token": self.app.token, **fields}).encode()
+            body = urlencode({"token": self.app.token, **fields}, doseq=True).encode()
             environ.update(REQUEST_METHOD="POST", CONTENT_LENGTH=str(len(body)))
             environ["wsgi.input"] = BytesIO(body)
         result = {}
@@ -116,6 +116,7 @@ class JournalTests(unittest.TestCase):
         response = self.request("/brews/new", {
             "action": "add-bean", "bean_name": "Kenya", "dose": "22",
             "method": "pour-over", "notes": "My draft", "aroma": "3",
+            "bean_roast_level": "Medium-light", "bean_tasting_notes": "Blackcurrant",
         })
         body = response["body"]
         self.assertEqual(response["status"], 200)
@@ -123,6 +124,50 @@ class JournalTests(unittest.TestCase):
         self.assertIn('value="22"', body)
         self.assertIn("My draft", body)
         self.assertIn("Aroma 3 out of 5", body)
+        with connect(self.path) as db:
+            bean = db.execute("SELECT roast_level, tasting_notes FROM beans WHERE name = 'Kenya'").fetchone()
+        self.assertEqual((bean["roast_level"], bean["tasting_notes"]), ("Medium-light", "Blackcurrant"))
+
+    def test_bean_roast_level_and_tasting_notes(self):
+        fields = {"bean_name": "House blend", "bean_roast_level": "Medium-dark", "bean_tasting_notes": "Cocoa & plum\nSweet finish"}
+        invalid = self.request("/beans/new", {**fields, "bean_roast_level": "Unknown"})
+        self.assertEqual(invalid["status"], 422)
+        self.assertIn("Cocoa &amp; plum", invalid["body"])
+
+        saved = self.request("/beans/new", fields)
+        self.assertEqual(saved["status"], 303)
+        self.app = JournalApp(self.path)
+        self.client = validator(self.app)
+        body = self.request(saved["headers"]["Location"])["body"]
+        self.assertIn("Medium-dark", body)
+        self.assertIn("Cocoa &amp; plum\nSweet finish", body)
+        self.assertIn("Medium-dark", self.request("/beans")["body"])
+
+    def test_remove_bean_preserves_brews_and_hides_it_from_new_brews(self):
+        saved = self.log(dose="18", yield_grams="36")
+        brew_path = saved["headers"]["Location"]
+        bean_path = f"/beans/{self.bean_id}"
+        self.assertIn(bean_path + "/remove", self.request(bean_path)["body"])
+        removed = self.request(bean_path + "/remove", {})
+        self.assertEqual(removed["status"], 303)
+        self.assertIn("Removed from saved beans", self.request(removed["headers"]["Location"])["body"])
+        self.assertNotIn("El Paraíso", self.request("/beans")["body"])
+        self.assertNotIn("El Paraíso", self.request("/brews/new")["body"])
+        self.assertNotIn("El Paraíso", self.request(brew_path + "/repeat")["body"])
+        self.assertIn(brew_path, self.request(f"/history?bean={self.bean_id}")["body"])
+        self.assertIn("El Paraíso", self.request(brew_path)["body"])
+        self.assertEqual(self.log()["status"], 422)
+
+        edit = self.request(brew_path + "/edit")
+        self.assertIn(f'value="{self.bean_id}" selected>El Paraíso · Example Roaster · Removed', edit["body"])
+        self.assertEqual(self.request(brew_path + "/edit", {
+            "bean_id": self.bean_id, "method": "espresso", "brewed_at": "2026-12-12T11:10", "notes": "Still editable",
+        })["status"], 303)
+        self.assertIn("Still editable", self.request(brew_path)["body"])
+
+        self.assertEqual(self.request(bean_path + "/restore", {})["status"], 303)
+        self.assertIn("El Paraíso", self.request("/beans")["body"])
+        self.assertIn("El Paraíso", self.request("/brews/new")["body"])
 
     def test_edit_filter_repeat_and_delete(self):
         saved = self.log("espresso", dose="18", yield_grams="39", impression="Balanced", notes="Cocoa", aroma="5")
@@ -155,6 +200,166 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.request(path + "/delete", {})["status"], 303)
         self.assertEqual(self.request(path)["status"], 404)
         self.assertNotIn(path, self.request("/history")["body"])
+
+    def test_save_recipe_and_start_new_brew(self):
+        self.assertIn('<a href="/recipes" aria-current="page">Recipes</a>', self.request("/recipes")["body"])
+        brew_path = self.log(
+            "pour-over", brewed_at="2025-12-12T11:10", dose="20", water_grams="320",
+            dripper="V60", impression="Balanced", notes="Cocoa", body="5",
+        )["headers"]["Location"]
+        save_path = brew_path + "/save-recipe"
+        self.assertIn(save_path, self.request(brew_path)["body"])
+        self.assertIn('value="Pour-over recipe"', self.request(save_path)["body"])
+        self.assertEqual(self.request(save_path, {"recipe_name": "   "})["status"], 422)
+        saved = self.request(save_path, {"recipe_name": "Morning V60"})
+        self.assertEqual(saved["status"], 303)
+        recipe_path = saved["headers"]["Location"]
+        self.assertIn(recipe_path, self.request("/recipes")["body"])
+        self.assertEqual(self.request(brew_path + "/delete", {})["status"], 303)
+
+        self.app = JournalApp(self.path)
+        self.client = validator(self.app)
+        detail = self.request(recipe_path)["body"]
+        self.assertIn("Morning V60", detail)
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 16", detail)
+        self.assertNotIn("Cocoa", detail)
+
+        from_recipe = recipe_path + "/brew"
+        form = self.request(from_recipe)["body"]
+        self.assertIn(f'action="{from_recipe}"', form)
+        self.assertIn('<option value="" selected>Choose a bean</option>', form)
+        self.assertIn('value="pour-over" selected', form)
+        self.assertIn('value="20.0"', form)
+        self.assertIn('value="320.0"', form)
+        self.assertIn('value="V60"', form)
+        self.assertNotIn('value="2025-12-12T11:10"', form)
+        self.assertIn('data-ratings=",,,," hidden', form)
+        self.assertNotIn('value="Balanced" selected', form)
+
+        new_brew = self.request(from_recipe, {
+            "bean_id": self.bean_id, "method": "pour-over", "dose": "20", "water_grams": "320",
+            "dripper": "V60", "brewed_at": datetime.now().isoformat(timespec="minutes"),
+        })
+        self.assertEqual(new_brew["status"], 303)
+        self.assertEqual(self.request(recipe_path + "/delete", {})["status"], 303)
+        self.assertEqual(self.request(recipe_path)["status"], 404)
+        self.assertEqual(self.request(new_brew["headers"]["Location"])["status"], 200)
+
+    def test_create_recipe_directly_without_logging_a_brew(self):
+        with connect(self.path) as db:
+            db.execute("DELETE FROM beans")
+        path = "/recipes/new"
+        self.assertIn('href="/recipes/new">+ New recipe', self.request("/recipes")["body"])
+        form = self.request(path)["body"]
+        self.assertIn('action="/recipes/new"', form)
+        self.assertNotIn('name="brewed_at"', form)
+        self.assertNotIn('name="notes"', form)
+        self.assertNotIn('name="bean_id"', form)
+        self.assertNotIn("Add a bean", form)
+
+        espresso = {
+            "recipe_name": "Morning espresso", "method": "espresso",
+            "dose": "18", "yield_grams": "36", "water_grams": "ignored", "duration": "28",
+        }
+        invalid = self.request(path, {**espresso, "dose": "-18"})
+        self.assertEqual(invalid["status"], 422)
+        self.assertIn("Coffee dose must be greater than zero", invalid["body"])
+        self.assertIn('value="Morning espresso"', invalid["body"])
+        for overrides in ({"recipe_name": ""}, {"method": ""}):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self.request(path, {**espresso, **overrides})["status"], 422)
+        saved = self.request(path, espresso)
+        self.assertEqual(saved["status"], 303)
+        detail = self.request(saved["headers"]["Location"])["body"]
+        self.assertIn("Coffee-to-yield ratio</dt><dd>1 : 2", detail)
+        self.assertNotIn("Water poured</dt>", detail)
+
+        pour_over = {"recipe_name": "Morning V60", "method": "pour-over", "dose": "20", "water_grams": "320", "dripper": "V60"}
+        saved = self.request(path, pour_over)
+        self.assertEqual(saved["status"], 303)
+        recipe_path = saved["headers"]["Location"]
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 16", self.request(recipe_path)["body"])
+        self.assertIn('value="320.0"', self.request(recipe_path + "/brew")["body"])
+        self.assertIn("Add a bean", self.request(recipe_path + "/brew")["body"])
+        with connect(self.path) as db:
+            self.assertEqual(brew_rows(db), [])
+
+    def test_pour_over_ratio_grind_size_and_ordered_steps(self):
+        path = "/recipes/new"
+        fields = {
+            "recipe_name": "Pulse pour", "method": "pour-over",
+            "dose": "20", "water_ratio": "20:300", "temperature": "93", "grind_size": "Medium-coarse",
+            "step_title": ["Wet grounds", "Pause", "Second pour"],
+            "step_start_seconds": ["0", "", "45"],
+            "step_water_grams": ["60", "", "60"],
+            "step_instructions": ["Pour gently", "Watch the bed drain", ""],
+        }
+        invalid = self.request(path, {**fields, "water_ratio": "0:15"})
+        self.assertEqual(invalid["status"], 422)
+        self.assertIn("Watch the bed drain", invalid["body"])
+        invalid_time = self.request(path, {**fields, "step_start_seconds": ["0", "", "-5"]})
+        self.assertEqual(invalid_time["status"], 422)
+        self.assertIn("Step 3 start time", invalid_time["body"])
+        saved = self.request(path, fields)
+        self.assertEqual(saved["status"], 303)
+        recipe_url = saved["headers"]["Location"]
+
+        self.app = JournalApp(self.path)
+        self.client = validator(self.app)
+        detail = self.request(recipe_url)["body"]
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 15", detail)
+        self.assertIn("Grind size</dt><dd>Medium-coarse", detail)
+        self.assertIn("Water temperature</dt><dd>93 °C", detail)
+        self.assertIn("Start at 0:00 · 60 g water", detail)
+        self.assertLess(detail.index("Wet grounds"), detail.index("Pause"))
+        self.assertLess(detail.index("Pause"), detail.index("Second pour"))
+        log = self.request(recipe_url + "/brew")["body"]
+        self.assertIn('name="water_grams" type="text" value="300"', log)
+        self.assertIn('name="grinder" type="text" value="Medium-coarse"', log)
+
+        edit = recipe_url + "/edit"
+        edit_form = self.request(edit)["body"]
+        self.assertIn('value="Medium-coarse" selected', edit_form)
+        self.assertIn('name="water_ratio" type="text" value="1:15"', edit_form)
+        self.assertNotIn('name="bean_id"', edit_form)
+        self.assertIn('value="Second pour"', edit_form)
+        self.assertEqual(self.request(edit, {
+            **fields, "water_ratio": "16", "step_title": ["Final pour"],
+            "step_start_seconds": ["120"], "step_water_grams": ["100"], "step_instructions": [""],
+        })["status"], 303)
+        updated = self.request(recipe_url)["body"]
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 16", updated)
+        self.assertIn("Final pour", updated)
+        self.assertNotIn("Second pour", updated)
+        self.assertEqual(self.request(recipe_url + "/delete", {})["status"], 303)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recipe_steps").fetchone()[0], 0)
+
+    def test_existing_recipes_and_beans_survive_schema_updates(self):
+        self.path = self.path.with_name("legacy.sqlite3")
+        with connect(self.path) as db:
+            legacy_schema = SCHEMA.replace(f",\n    {BEAN_PROFILE_SCHEMA}", "").replace(
+                "bean_id INTEGER REFERENCES beans(id)", "bean_id INTEGER NOT NULL REFERENCES beans(id)"
+            )
+            db.executescript(legacy_schema)
+            db.execute("INSERT INTO beans (id, name) VALUES (1, 'Existing bean')")
+            db.execute("""INSERT INTO recipes (id, name, bean_id, method, dose, grinder, dripper)
+                          VALUES (7, 'Existing recipe', 1, 'pour-over', 20, '5', 'V60')""")
+            db.execute("INSERT INTO pour_over_settings VALUES (7, 15, 'Medium')")
+            db.execute("INSERT INTO recipe_steps VALUES (7, 0, 'Bloom', 'Pour gently', 0, 60)")
+
+        self.app = JournalApp(self.path)
+        self.client = validator(self.app)
+        detail = self.request("/recipes/7")["body"]
+        self.assertIn("Existing recipe", detail)
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 15", detail)
+        self.assertIn("Pour gently", detail)
+        self.assertNotIn("Existing bean", detail)
+        self.assertIn("Existing bean", self.request("/beans")["body"])
+        self.assertEqual(self.request("/recipes/new", {"recipe_name": "New recipe", "method": "espresso"})["status"], 303)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("SELECT bean_id FROM recipes WHERE id = 7").fetchone()[0], 1)
 
     def test_groups_on_local_midnight_not_utc_midnight(self):
         previous = os.environ.get("TZ")

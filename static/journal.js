@@ -68,10 +68,14 @@ if (brewForm) {
             drawChart(chart, flavorControls.map(item => Number(item.value)));
         });
     }
+}
 
-    const method = brewForm.elements.method;
-    const methodFields = brewForm.querySelectorAll("[data-method]");
-    const ratioValue = document.querySelector("#ratio-value");
+const recipeForm = document.querySelector("[data-recipe-settings]");
+if (recipeForm) {
+    const method = recipeForm.elements.method;
+    const methodFields = recipeForm.querySelectorAll("[data-method]");
+    const ratioValue = recipeForm.querySelector("#ratio-value");
+    const waterRatio = recipeForm.elements.namedItem("water_ratio");
 
     function positiveNumber(text) {
         const normalized = text.trim().replace(",", ".");
@@ -81,11 +85,18 @@ if (brewForm) {
     }
 
     function updateRatio() {
-        const dose = positiveNumber(brewForm.elements.dose.value);
+        const dose = positiveNumber(recipeForm.elements.dose.value);
         const outputName = method.value === "espresso" ? "yield_grams" : "water_grams";
-        const output = positiveNumber(brewForm.elements[outputName].value);
-        const ratio = output / dose;
-        const valid = Boolean(method.value && dose && output && Number.isFinite(ratio) && ratio > 0);
+        const output = positiveNumber(recipeForm.elements[outputName].value);
+        const target = method.value === "pour-over" && waterRatio ? waterRatio.value.trim() : "";
+        let ratio = output / dose;
+        if (target) {
+            const parts = target.split(":");
+            if (parts.length === 1) ratio = positiveNumber(parts[0]);
+            else if (parts.length === 2) ratio = positiveNumber(parts[1]) / positiveNumber(parts[0]);
+            else ratio = 0;
+        }
+        const valid = Boolean(method.value && Number.isFinite(ratio) && ratio > 0);
         ratioValue.parentElement.hidden = !valid;
         ratioValue.textContent = valid ? `1 : ${Number(ratio.toPrecision(4))}` : "";
     }
@@ -94,14 +105,51 @@ if (brewForm) {
         for (const fields of methodFields) {
             const active = method.value === fields.dataset.method;
             fields.hidden = !active;
-            for (const field of fields.querySelectorAll("input")) field.disabled = !active;
+            for (const field of fields.querySelectorAll("input, select, textarea")) field.disabled = !active;
         }
         updateRatio();
     }
 
     method.addEventListener("change", updateMethod);
     for (const name of ["dose", "yield_grams", "water_grams"]) {
-        brewForm.elements[name].addEventListener("input", updateRatio);
+        recipeForm.elements[name].addEventListener("input", updateRatio);
     }
+    if (waterRatio) waterRatio.addEventListener("input", updateRatio);
     updateMethod();
+}
+
+const stepEditor = document.querySelector("[data-recipe-steps]");
+if (stepEditor) {
+    const list = stepEditor.querySelector("[data-step-list]");
+    const template = stepEditor.querySelector("[data-step-template]");
+    const addButton = stepEditor.querySelector("[data-add-step]");
+    const maxSteps = Number(stepEditor.dataset.maxSteps);
+
+    function updateSteps() {
+        const rows = list.querySelectorAll("[data-step]");
+        for (const [index, row] of rows.entries()) {
+            const number = index + 1;
+            row.querySelector("[data-step-number]").textContent = number;
+            row.querySelector("[data-remove-step]").setAttribute("aria-label", `Remove step ${number}`);
+        }
+        addButton.disabled = rows.length >= maxSteps;
+    }
+
+    addButton.addEventListener("click", () => {
+        list.append(template.content.cloneNode(true));
+        updateSteps();
+        list.lastElementChild.querySelector("input").focus();
+    });
+
+    list.addEventListener("click", event => {
+        const button = event.target.closest("[data-remove-step]");
+        if (!button) return;
+        const row = button.closest("[data-step]");
+        const neighbor = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        updateSteps();
+        (neighbor ? neighbor.querySelector("[data-remove-step]") : addButton).focus();
+    });
+
+    updateSteps();
 }
