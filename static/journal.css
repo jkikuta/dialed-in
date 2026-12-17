@@ -185,6 +185,8 @@ summary { width: fit-content; min-height: 2rem; cursor: pointer; color: var(--ac
 .hint { font-size: .88rem; color: var(--muted); margin-bottom: .8rem; }
 .tasting-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
 .ratings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.rating-description { margin-top: .3rem; color: var(--muted); font-size: .84rem; line-height: 1.35; }
+.tasting-reference { margin-top: .75rem; color: var(--accent); font-size: .84rem; }
 .tasting-notes { margin-top: 1.1rem; display: grid; gap: 1rem; }
 .tasting-notes label:first-child { max-width: 18rem; }
 .flavor-chart { width: min(100%, 24rem); }

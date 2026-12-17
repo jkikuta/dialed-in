@@ -9,6 +9,14 @@ from journal import (
     brew_ratio, local_datetime, recipe_scale_ratio, recipe_water_grams,
 )
 
+FLAVOR_DESCRIPTIONS = {
+    "aroma": "What you smell before and during a sip.",
+    "acidity": "How bright, crisp, or tart the coffee tastes.",
+    "sweetness": "How sweet the coffee seems as you sip.",
+    "body": "How light or full the coffee feels in your mouth.",
+    "finish": "The flavors that linger after you swallow.",
+}
+
 
 def h(value):
     return escape(str(value), quote=True)
@@ -347,9 +355,14 @@ def flavor_chart(values, *, live=False):
 def flavor_controls(values):
     choices = (("", "Unrated"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"))
     return "".join(
-        f'<label for="{key}">{key.title()}<select id="{key}" name="{key}" data-flavor>'
-        + "".join(option(value, label, values.get(key, "")) for value, label in choices)
-        + "</select></label>"
+        f"""<div>
+            <label for="{key}">{key.title()}
+                <select id="{key}" name="{key}" data-flavor aria-describedby="{key}-description">
+                    {''.join(option(value, label, values.get(key, '')) for value, label in choices)}
+                </select>
+            </label>
+            <p class="rating-description" id="{key}-description">{h(FLAVOR_DESCRIPTIONS[key])}</p>
+        </div>"""
         for key in ATTRIBUTES
     )
 
@@ -419,6 +432,7 @@ def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, recipe_quer
                 <div>
                     <p class="hint">Intensity from 1 (subtle) to 5 (pronounced).</p>
                     <div class="ratings">{flavor_controls(values)}</div>
+                    <p class="tasting-reference"><a href="https://www.coffeeionado.com/blogs/the-academy/coffee-sensory" target="_blank" rel="noopener noreferrer">Coffeeionado’s sensory guide</a></p>
                 </div>
                 {flavor_chart(values, live=True)}
             </div>
