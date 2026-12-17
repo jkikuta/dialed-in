@@ -116,7 +116,7 @@ class JournalTests(unittest.TestCase):
         response = self.request("/brews/new", {
             "action": "add-bean", "bean_name": "Kenya", "dose": "22",
             "method": "pour-over", "notes": "My draft", "aroma": "3",
-            "bean_roast_level": "Medium-light", "bean_tasting_notes": "Blackcurrant",
+            "bean_roast_level": "Medium-light", "bean_tasting_notes": "Blackcurrant", "bean_origin": "Nyeri, Kenya",
         })
         body = response["body"]
         self.assertEqual(response["status"], 200)
@@ -125,8 +125,8 @@ class JournalTests(unittest.TestCase):
         self.assertIn("My draft", body)
         self.assertIn("Aroma 3 out of 5", body)
         with connect(self.path) as db:
-            bean = db.execute("SELECT roast_level, tasting_notes FROM beans WHERE name = 'Kenya'").fetchone()
-        self.assertEqual((bean["roast_level"], bean["tasting_notes"]), ("Medium-light", "Blackcurrant"))
+            bean = db.execute("SELECT roast_level, tasting_notes, origin FROM beans WHERE name = 'Kenya'").fetchone()
+        self.assertEqual(tuple(bean), ("Medium-light", "Blackcurrant", "Nyeri, Kenya"))
 
     def test_bean_roast_level_and_tasting_notes(self):
         fields = {"bean_name": "House blend", "bean_roast_level": "Medium-dark", "bean_tasting_notes": "Cocoa & plum\nSweet finish"}
@@ -142,6 +142,21 @@ class JournalTests(unittest.TestCase):
         self.assertIn("Medium-dark", body)
         self.assertIn("Cocoa &amp; plum\nSweet finish", body)
         self.assertIn("Medium-dark", self.request("/beans")["body"])
+
+    def test_add_origin_to_an_existing_bean(self):
+        brew_path = self.log()["headers"]["Location"]
+        bean_path = f"/beans/{self.bean_id}"
+        self.assertIn(f'href="{bean_path}/edit">Edit bean', self.request(bean_path)["body"])
+        self.assertIn('name="bean_origin"', self.request(bean_path + "/edit")["body"])
+        edited = self.request(bean_path + "/edit", {
+            "bean_name": "El Paraíso", "bean_roaster": "Example Roaster", "bean_roast_date": "2026-12-01",
+            "bean_origin": "  Cauca, Colombia  ",
+        })
+        self.assertEqual(edited["status"], 303)
+        self.assertIn("Cauca, Colombia", self.request(bean_path)["body"])
+        self.assertIn("Cauca, Colombia", self.request("/beans")["body"])
+        self.assertIn('name="bean_origin" type="text" value="Cauca, Colombia"', self.request(bean_path + "/edit")["body"])
+        self.assertIn(brew_path, self.request(bean_path)["body"])
 
     def test_remove_bean_preserves_brews_and_hides_it_from_new_brews(self):
         saved = self.log(dose="18", yield_grams="36")
@@ -310,7 +325,9 @@ class JournalTests(unittest.TestCase):
         self.assertIn("Coffee-to-water ratio</dt><dd>1 : 15", detail)
         self.assertIn("Grind size</dt><dd>Medium-coarse", detail)
         self.assertIn("Water temperature</dt><dd>93 °C", detail)
-        self.assertIn("Start at 0:00 · 60 g water", detail)
+        self.assertIn("Start at 0:00 · 60 g water · 60 g total water", detail)
+        self.assertIn('<strong>Pause</strong><p class="support">60 g total water</p>', detail)
+        self.assertIn("Start at 0:45 · 60 g water · 120 g total water", detail)
         self.assertLess(detail.index("Wet grounds"), detail.index("Pause"))
         self.assertLess(detail.index("Pause"), detail.index("Second pour"))
         log = self.request(recipe_url + "/brew")["body"]
@@ -330,10 +347,63 @@ class JournalTests(unittest.TestCase):
         updated = self.request(recipe_url)["body"]
         self.assertIn("Coffee-to-water ratio</dt><dd>1 : 16", updated)
         self.assertIn("Final pour", updated)
+        self.assertIn("100 g water · 100 g total water", updated)
         self.assertNotIn("Second pour", updated)
         self.assertEqual(self.request(recipe_url + "/delete", {})["status"], 303)
         with connect(self.path) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recipe_steps").fetchone()[0], 0)
+
+    def test_scale_recipe_by_coffee_or_water_and_log_the_scaled_amounts(self):
+        saved = self.request("/recipes/new", {
+            "recipe_name": "Pulse pour", "method": "pour-over", "dose": "20", "water_ratio": "1:15",
+            "temperature": "93", "step_title": ["Bloom", "Wait", "Finish pouring"],
+            "step_start_seconds": ["0", "", "45"], "step_water_grams": ["60", "", "240"],
+        })
+        path = saved["headers"]["Location"]
+        original = self.request(path)["body"]
+        self.assertIn("Coffee dose</dt><dd>20 g", original)
+        self.assertIn("300 g total water", original)
+        self.assertIn("Scale recipe", original)
+
+        coffee = self.request(path + "?scale_by=coffee&amount=30")["body"]
+        self.assertIn("Coffee dose</dt><dd>30 g", coffee)
+        self.assertIn("Water poured</dt><dd>450 g", coffee)
+        self.assertIn("Water temperature</dt><dd>93 °C", coffee)
+        self.assertIn("90 g water · 90 g total water", coffee)
+        self.assertIn('<strong>Wait</strong><p class="support">90 g total water</p>', coffee)
+        self.assertIn("Start at 0:45 · 360 g water · 450 g total water", coffee)
+        self.assertIn(f'href="{path}/brew?scale_by=coffee&amp;amount=30">Log scaled brew', coffee)
+
+        water = self.request(path + "?scale_by=water&amount=225")["body"]
+        self.assertIn("Coffee dose</dt><dd>15 g", water)
+        self.assertIn("Start at 0:45 · 180 g water · 225 g total water", water)
+        draft = self.request(path + "/brew?scale_by=water&amount=225")["body"]
+        self.assertIn('name="dose" type="text" value="15.0"', draft)
+        self.assertIn('name="water_grams" type="text" value="225.0"', draft)
+        logged = self.request(path + "/brew", {
+            "bean_id": self.bean_id, "method": "pour-over", "brewed_at": datetime.now().isoformat(timespec="minutes"),
+            "dose": "15.0", "water_grams": "225.0",
+        })
+        self.assertEqual(logged["status"], 303)
+        self.assertIn("Water poured</dt><dd>225 g", self.request(logged["headers"]["Location"])["body"])
+        self.assertEqual(self.request(path + "?scale_by=coffee&amount=0")["status"], 422)
+        self.assertEqual(self.request(path)["body"], original)
+
+    def test_scale_recipe_using_pour_total_for_missing_water_weight(self):
+        saved = self.request("/recipes/new", {
+            "recipe_name": "Two pours", "method": "pour-over", "dose": "16",
+            "step_title": ["Bloom", "Second pour"], "step_water_grams": ["40", "200"],
+        })
+        path = saved["headers"]["Location"]
+        scaled = self.request(path + "?scale_by=water&amount=360")["body"]
+        self.assertIn("Coffee-to-water ratio</dt><dd>1 : 15", scaled)
+        self.assertIn("Coffee dose</dt><dd>24 g", scaled)
+        self.assertIn("300 g water · 360 g total water", scaled)
+
+        incomplete = self.request("/recipes/new", {"recipe_name": "No ratio", "method": "pour-over"})
+        incomplete_path = incomplete["headers"]["Location"]
+        self.assertIn("Add a coffee-to-water ratio", self.request(incomplete_path)["body"])
+        self.assertEqual(self.request(incomplete_path + "?scale_by=water&amount=300")["status"], 422)
 
     def test_existing_recipes_and_beans_survive_schema_updates(self):
         self.path = self.path.with_name("legacy.sqlite3")

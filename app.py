@@ -6,20 +6,21 @@ import secrets
 import sqlite3
 from datetime import date
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import make_server
 
 import views
 from journal import (
-    MAX_STEPS, METHODS, STEP_INPUTS, InvalidForm,
+    BEAN_FIELDS, MAX_STEPS, METHODS, STEP_INPUTS, InvalidForm,
     bean_rows, brew_from_recipe, brew_rows, connect, form_values, get_brew,
     get_recipe, group_by_day, initialize_schema, recipe_form_values, recipe_rows, recipe_steps,
-    save_brew, save_pour_over, save_recipe, step_draft, validate_bean,
+    save_bean, save_brew, save_pour_over, save_recipe, scale_recipe, step_draft,
     validate_brew, validate_pour_over, validate_recipe_settings,
 )
 
 ROOT = Path(__file__).resolve().parent
 STATIC_TYPES = {
+    "/static/coffee-bean.svg": "image/svg+xml",
     "/static/journal.css": "text/css; charset=utf-8",
     "/static/journal.js": "text/javascript; charset=utf-8",
 }
@@ -130,11 +131,14 @@ class JournalApp:
         if path == "/brews/new":
             return Response(views.brew_form(form_values(), bean_rows(db), self.token))
 
-        bean_match = re.fullmatch(r"/beans/([0-9]{1,18})", path)
+        bean_match = re.fullmatch(r"/beans/([0-9]{1,18})(?:/(edit))?", path)
         if bean_match:
             bean_id = int(bean_match[1])
             bean = db.execute("SELECT * FROM beans WHERE id = ?", (bean_id,)).fetchone()
             if bean is not None:
+                if bean_match[2] == "edit":
+                    values = {f"bean_{key}": bean[key] or "" for key in BEAN_FIELDS}
+                    return Response(views.bean_form(values, self.token, bean_id=bean_id))
                 return Response(views.bean_detail(bean, group_by_day(brew_rows(db, bean_id=bean_id)), self.token))
 
         recipe_match = re.fullmatch(r"/recipes/([0-9]{1,18})(?:/(brew|edit))?", path)
@@ -142,16 +146,30 @@ class JournalApp:
             recipe = get_recipe(db, int(recipe_match[1]))
             if recipe is None:
                 return self.not_found()
-            if recipe_match[2] == "brew":
-                return Response(views.brew_form(
-                    brew_from_recipe(recipe), bean_rows(db), self.token, recipe_id=recipe["id"],
-                ))
             steps = recipe_steps(db, recipe["id"])
             if recipe_match[2] == "edit":
                 return Response(views.recipe_form(
                     recipe_form_values(recipe), self.token, recipe_id=recipe["id"], steps=steps,
                 ))
-            return Response(views.recipe_detail(recipe, self.token, steps=steps))
+            scale_by = query.get("scale_by", "coffee")
+            amount = query.get("amount", "")
+            scale_query = ""
+            if "amount" in query:
+                try:
+                    recipe, steps = scale_recipe(recipe, steps, scale_by, amount)
+                except InvalidForm as error:
+                    return Response(views.recipe_detail(
+                        recipe, self.token, str(error), steps=steps, scale_by=scale_by, amount=amount,
+                    ), "422 Unprocessable Content")
+                scale_query = "?" + urlencode({"scale_by": scale_by, "amount": amount.strip()})
+            if recipe_match[2] == "brew":
+                return Response(views.brew_form(
+                    brew_from_recipe(recipe, steps), bean_rows(db), self.token, recipe_id=recipe["id"],
+                    recipe_query=scale_query,
+                ))
+            return Response(views.recipe_detail(
+                recipe, self.token, steps=steps, scale_by=scale_by, amount=amount, scale_query=scale_query,
+            ))
 
         brew_match = re.fullmatch(r"/brews/([0-9]{1,18})(?:/(edit|repeat|save-recipe))?", path)
         if brew_match:
@@ -176,25 +194,21 @@ class JournalApp:
 
     def post(self, db, path, fields):
         if path == "/beans/new":
-            try:
-                bean_id = self.add_bean(db, fields)
-            except InvalidForm as error:
-                return Response(views.bean_form(fields, self.token, str(error)), "422 Unprocessable Content")
-            except sqlite3.Error:
-                return Response(views.bean_form(fields, self.token, "Could not save this bean. Please try again."), "503 Service Unavailable")
-            return Response.redirect(f"/beans/{bean_id}")
+            return self.save_bean_form(db, fields)
         if path == "/brews/new":
             return self.save_form(db, fields)
         if path == "/recipes/new":
             return self.save_recipe_draft(db, fields)
 
-        bean_match = re.fullmatch(r"/beans/([0-9]{1,18})/(remove|restore)", path)
+        bean_match = re.fullmatch(r"/beans/([0-9]{1,18})/(edit|remove|restore)", path)
         if bean_match:
             bean_id = int(bean_match[1])
             bean = db.execute("SELECT * FROM beans WHERE id = ?", (bean_id,)).fetchone()
             if bean is None:
                 return self.not_found()
             action = bean_match[2]
+            if action == "edit":
+                return self.save_bean_form(db, fields, bean_id=bean_id)
             try:
                 with db:
                     db.execute("UPDATE beans SET archived = ? WHERE id = ?", (action == "remove", bean_id))
@@ -293,18 +307,19 @@ class JournalApp:
         return Response(views.brew_form(fields, beans, self.token, brew_id=brew_id, recipe_id=recipe_id))
 
     def add_and_select_bean(self, db, fields):
-        fields["bean_id"] = str(self.add_bean(db, fields))
-        for key in ("bean_name", "bean_roaster", "bean_roast_date", "bean_roast_level", "bean_tasting_notes"):
-            fields.pop(key, None)
+        fields["bean_id"] = str(save_bean(db, fields))
+        for key in BEAN_FIELDS:
+            fields.pop(f"bean_{key}", None)
 
-    @staticmethod
-    def add_bean(db, fields):
-        values = validate_bean(fields)
-        with db:
-            return db.execute(
-                "INSERT INTO beans (name, roaster, roast_date, roast_level, tasting_notes) VALUES (?, ?, ?, ?, ?)",
-                values,
-            ).lastrowid
+    def save_bean_form(self, db, fields, *, bean_id=None):
+        try:
+            saved_id = save_bean(db, fields, bean_id)
+        except InvalidForm as error:
+            return Response(views.bean_form(fields, self.token, str(error), bean_id=bean_id), "422 Unprocessable Content")
+        except sqlite3.Error:
+            error = "Could not save this bean. Please try again."
+            return Response(views.bean_form(fields, self.token, error, bean_id=bean_id), "503 Service Unavailable")
+        return Response.redirect(f"/beans/{saved_id}")
 
     @staticmethod
     def not_found():

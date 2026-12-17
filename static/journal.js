@@ -2,6 +2,13 @@
 
 const flavorLabels = ["Aroma", "Acidity", "Sweetness", "Body", "Finish"];
 
+function positiveNumber(text) {
+    const normalized = text.trim().replace(",", ".");
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized)) return 0;
+    const value = Number(normalized);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function point(axis, level) {
     const angle = axis * 2 * Math.PI / flavorLabels.length - Math.PI / 2;
     return [160 + Math.cos(angle) * 74 * level / 5, 116 + Math.sin(angle) * 74 * level / 5];
@@ -77,13 +84,6 @@ if (recipeForm) {
     const ratioValue = recipeForm.querySelector("#ratio-value");
     const waterRatio = recipeForm.elements.namedItem("water_ratio");
 
-    function positiveNumber(text) {
-        const normalized = text.trim().replace(",", ".");
-        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized)) return 0;
-        const value = Number(normalized);
-        return Number.isFinite(value) && value > 0 ? value : 0;
-    }
-
     function updateRatio() {
         const dose = positiveNumber(recipeForm.elements.dose.value);
         const outputName = method.value === "espresso" ? "yield_grams" : "water_grams";
@@ -124,6 +124,19 @@ if (stepEditor) {
     const template = stepEditor.querySelector("[data-step-template]");
     const addButton = stepEditor.querySelector("[data-add-step]");
     const maxSteps = Number(stepEditor.dataset.maxSteps);
+    const waterInput = 'input[name="step_water_grams"]';
+
+    function updateWaterTotals(rows) {
+        let totalWater = 0;
+        for (const row of rows) {
+            const input = row.querySelector(waterInput).value.trim();
+            const amount = positiveNumber(input);
+            totalWater += input && !amount ? NaN : amount;
+            const total = row.querySelector("[data-step-total]");
+            total.textContent = Number.isFinite(totalWater) ? `${Number(totalWater.toPrecision(12))} g` : "—";
+            total.parentElement.hidden = false;
+        }
+    }
 
     function updateSteps() {
         const rows = list.querySelectorAll("[data-step]");
@@ -133,6 +146,7 @@ if (stepEditor) {
             row.querySelector("[data-remove-step]").setAttribute("aria-label", `Remove step ${number}`);
         }
         addButton.disabled = rows.length >= maxSteps;
+        updateWaterTotals(rows);
     }
 
     addButton.addEventListener("click", () => {
@@ -149,6 +163,10 @@ if (stepEditor) {
         row.remove();
         updateSteps();
         (neighbor ? neighbor.querySelector("[data-remove-step]") : addButton).focus();
+    });
+
+    list.addEventListener("input", event => {
+        if (event.target.matches(waterInput)) updateWaterTotals(list.querySelectorAll("[data-step]"));
     });
 
     updateSteps();

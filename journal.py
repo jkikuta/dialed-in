@@ -28,10 +28,12 @@ RECIPE_FIELDS = (
     "yield_grams", "water_grams", "dripper",
 )
 BREW_FIELDS = ("bean_id", *RECIPE_FIELDS, "brewed_at", "impression", "notes", *ATTRIBUTES)
+BEAN_FIELDS = ("name", "roaster", "roast_date", "roast_level", "tasting_notes", "origin")
 BEAN_PROFILE_COLUMNS = {
     "roast_level": "TEXT NOT NULL DEFAULT ''",
     "tasting_notes": "TEXT NOT NULL DEFAULT ''",
     "archived": "INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))",
+    "origin": "TEXT NOT NULL DEFAULT ''",
 }
 BEAN_PROFILE_SCHEMA = ",\n    ".join(f"{name} {definition}" for name, definition in BEAN_PROFILE_COLUMNS.items())
 RECIPE_SCHEMA = """
@@ -199,7 +201,22 @@ def validate_bean(form):
     tasting_notes = form.get("bean_tasting_notes", "").strip()
     if len(tasting_notes) > 4000:
         raise InvalidForm("Use 4,000 characters or fewer for the tasting notes.")
-    return name, roaster, roast_date or None, roast_level, tasting_notes
+    origin = form.get("bean_origin", "").strip()
+    if len(origin) > 120:
+        raise InvalidForm("Use 120 characters or fewer for the origin.")
+    return name, roaster, roast_date or None, roast_level, tasting_notes, origin
+
+
+def save_bean(db, form, bean_id=None):
+    values = validate_bean(form)
+    with db:
+        if bean_id is None:
+            columns = ", ".join(BEAN_FIELDS)
+            placeholders = ", ".join("?" for _ in BEAN_FIELDS)
+            return db.execute(f"INSERT INTO beans ({columns}) VALUES ({placeholders})", values).lastrowid
+        assignments = ", ".join(f"{key} = ?" for key in BEAN_FIELDS)
+        db.execute(f"UPDATE beans SET {assignments} WHERE id = ?", (*values, bean_id))
+        return bean_id
 
 
 def validate_recipe_settings(form):
@@ -374,22 +391,58 @@ def recipe_form_values(recipe):
     return dict(values, recipe_name=recipe["name"], water_ratio=ratio, grind_size=recipe["grind_size"] or "")
 
 
-def recipe_water_grams(recipe):
+def recipe_water_grams(recipe, steps=()):
     water = recipe["water_grams"]
-    if water is None and recipe["method"] == "pour-over" and recipe["dose"] and recipe["water_ratio"]:
+    if water is not None or recipe["method"] != "pour-over":
+        return water
+    if recipe["dose"] and recipe["water_ratio"]:
         calculated = recipe["dose"] * recipe["water_ratio"]
         if math.isfinite(calculated) and calculated > 0:
             return calculated
-    return water
+    step_water = sum(step["water_grams"] or 0 for step in steps)
+    return step_water if math.isfinite(step_water) and step_water > 0 else None
 
 
-def brew_from_recipe(recipe):
+def recipe_scale_ratio(recipe, steps=()):
+    if recipe["method"] != "pour-over":
+        return None
+    return recipe["water_ratio"] or brew_ratio(recipe["dose"], recipe_water_grams(recipe, steps))
+
+
+def scale_recipe(recipe, steps, scale_by, amount):
+    ratio = recipe_scale_ratio(recipe, steps)
+    if ratio is None:
+        raise InvalidForm("Add a coffee-to-water ratio in Edit recipe to scale this recipe.")
+    if scale_by not in ("coffee", "water"):
+        raise InvalidForm("Choose whether to scale by coffee or water.")
+    grams = _number(amount.strip(), "Amount")
+    if grams is None:
+        raise InvalidForm("Enter the amount in grams.")
+    dose, water = (grams, grams * ratio) if scale_by == "coffee" else (grams / ratio, grams)
+    if not math.isfinite(dose) or not math.isfinite(water) or dose <= 0 or water <= 0:
+        raise InvalidForm("Choose an amount that gives a valid coffee dose and water weight.")
+
+    reference_water = recipe_water_grams(recipe, steps)
+    scaled_steps = []
+    for step in steps:
+        step_water = step["water_grams"]
+        if step_water is not None:
+            if not reference_water:
+                raise InvalidForm("Enter a total water weight in Edit recipe to scale the pours.")
+            step_water = step_water / reference_water * water
+            if not math.isfinite(step_water) or step_water <= 0:
+                raise InvalidForm("Choose a batch amount that gives valid water weights for the steps.")
+        scaled_steps.append(dict(step, water_grams=step_water))
+    return dict(recipe, dose=dose, water_grams=water, water_ratio=ratio), scaled_steps
+
+
+def brew_from_recipe(recipe, steps=()):
     values = form_values(recipe, repeat=True)
     values["bean_id"] = ""
     if recipe["method"] == "pour-over":
         values["grinder"] = values["grinder"] or recipe["grind_size"] or ""
         if not values["water_grams"]:
-            water = recipe_water_grams(recipe)
+            water = recipe_water_grams(recipe, steps)
             if water is not None:
                 values["water_grams"] = format(water, ".12g")
     return values

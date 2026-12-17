@@ -56,21 +56,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brand-mark {
     width: 1.42rem;
     height: 1.42rem;
-    position: relative;
     flex: none;
-    border: 1px solid var(--accent);
-    border-radius: 42% 58% 58% 42%;
-    transform: rotate(42deg);
-}
-.brand-mark::after {
-    content: "";
-    position: absolute;
-    top: 15%;
-    left: 45%;
-    height: 70%;
-    border-left: 1px solid var(--accent);
-    border-radius: 65%;
-    transform: rotate(20deg);
 }
 nav { display: grid; gap: .35rem; margin-top: 2.8rem; }
 nav a {
@@ -182,6 +168,8 @@ input, textarea, select {
 textarea { resize: vertical; }
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .65rem; margin-bottom: 1.55rem; }
 .filters label { flex: 0 1 13.5rem; }
+.scale-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .65rem; }
+.scale-fields label { flex: 0 1 11rem; }
 .field-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .bean-tasting-notes { grid-column: 1 / -1; }
 .method-fields { display: contents; }

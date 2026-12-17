@@ -2,10 +2,11 @@
 
 from datetime import date
 from html import escape
+from math import isfinite
 
 from journal import (
     ATTRIBUTES, GRIND_SIZES, IMPRESSIONS, MAX_STEPS, METHODS, RECIPE_NAME_LIMIT, ROAST_LEVELS,
-    brew_ratio, local_datetime, recipe_water_grams,
+    brew_ratio, local_datetime, recipe_scale_ratio, recipe_water_grams,
 )
 
 
@@ -35,13 +36,14 @@ def layout(title, section, content):
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f6f3ed">
     <title>{h(title)} · Dialed In</title>
+    <link rel="icon" href="/static/coffee-bean.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/static/journal.css">
     <script src="/static/journal.js" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="sidebar">
-        <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Dialed In</a>
+        <a class="brand" href="/"><img class="brand-mark" src="/static/coffee-bean.svg" alt="" width="24" height="24">Dialed In</a>
         <nav aria-label="Main navigation">{''.join(navigation)}</nav>
     </header>
     <main id="main">{content}</main>
@@ -185,6 +187,7 @@ def recipe_step_row(step, number):
             <label>Start time (s) <input name="step_start_seconds" type="number" min="0" step="1" value="{h(start if start is not None else '')}"></label>
             <label>Water for this step (g) <input name="step_water_grams" inputmode="decimal" value="{h(water if water is not None else '')}" maxlength="40"></label>
         </div>
+        <p class="hint" hidden>Cumulative water <span data-step-total></span></p>
         <label>Instructions <textarea name="step_instructions" rows="2" maxlength="1000">{h(instructions)}</textarea></label>
         <button class="button quiet" type="button" data-remove-step aria-label="Remove step {number}">Remove step</button>
     </fieldset>"""
@@ -239,6 +242,7 @@ def bean_fields(values):
     return f"""<div class="field-grid">
         {input_field('Bean name', 'bean_name', values, attrs='maxlength="120"')}
         {input_field('Roaster', 'bean_roaster', values, attrs='maxlength="120"')}
+        {input_field('Origin', 'bean_origin', values, attrs='maxlength="120" placeholder="e.g. Huila, Colombia"')}
         {input_field('Roast date', 'bean_roast_date', values, kind='date')}
         <label for="bean_roast_level">Roast level
             <select id="bean_roast_level" name="bean_roast_level">{roast_options}</select>
@@ -266,7 +270,7 @@ def inline_bean_fields(values, *, expanded):
 def beans_page(beans):
     rows = []
     for bean in beans:
-        description = " · ".join(part for part in (bean["roaster"], bean["roast_level"]) if part)
+        description = " · ".join(part for part in (bean["roaster"], bean["origin"], bean["roast_level"]) if part)
         subtitle = f'<span class="support">{h(description)}</span>' if description else ""
         rows.append(f"""<li><a class="bean-row" href="/beans/{bean['id']}">
             <span class="row-name"><strong>{h(bean['name'])}</strong>{subtitle}</span>
@@ -276,18 +280,21 @@ def beans_page(beans):
     return layout("Beans", "Beans", header("Beans", action=link("+ Add bean", "/beans/new")) + entries)
 
 
-def bean_form(values, token, error=""):
-    content = header("Add bean", back=back_link("Beans", "/beans"))
-    content += f"""<form class="panel" method="post" action="/beans/new">
+def bean_form(values, token, error="", *, bean_id=None):
+    title = "Add bean" if bean_id is None else "Edit bean"
+    url = "/beans/new" if bean_id is None else f"/beans/{bean_id}/edit"
+    back = back_link("Beans", "/beans") if bean_id is None else back_link("Bean", f"/beans/{bean_id}")
+    content = header(title, back=back)
+    content += f"""<form class="panel" method="post" action="{url}">
         <input type="hidden" name="token" value="{h(token)}">
         {message(error)}{bean_fields(values)}
         <div class="form-actions"><button class="button primary">Save bean</button></div>
     </form>"""
-    return layout("Add bean", "Beans", content)
+    return layout(title, "Beans", content)
 
 
 def bean_detail(bean, groups, token, error=""):
-    subtitle = [part for part in (bean["roaster"], bean["roast_level"]) if part]
+    subtitle = [part for part in (bean["roaster"], bean["origin"], bean["roast_level"]) if part]
     if bean["roast_date"]:
         subtitle.append(f'Roasted {date_label(date.fromisoformat(bean["roast_date"]))}')
     bean_url = f"/beans/{bean['id']}"
@@ -297,7 +304,8 @@ def bean_detail(bean, groups, token, error=""):
             <input type="hidden" name="token" value="{h(token)}">
             <button class="button secondary" type="submit">Restore bean</button>
         </form>"""
-    content = header(bean["name"], " · ".join(subtitle), restore, back_link("Beans", "/beans"))
+    actions = f'<div class="actions">{link("Edit bean", f"{bean_url}/edit", style="secondary")}{restore}</div>'
+    content = header(bean["name"], " · ".join(subtitle), actions, back_link("Beans", "/beans"))
     content += message(error)
     if bean["archived"]:
         content += '<p class="hint" role="status">Removed from saved beans.</p>'
@@ -379,13 +387,13 @@ def recipe_settings(values, *, saved_recipe=False):
     </section>"""
 
 
-def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, error="", adding=False):
+def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, recipe_query="", error="", adding=False):
     editing = brew_id is not None
     title = "Edit brew" if editing else "Log brew"
     if editing:
         section, url, back = "Journal", f"/brews/{brew_id}/edit", back_link("Brew", f"/brews/{brew_id}")
     elif recipe_id is not None:
-        section, url, back = "Recipes", f"/recipes/{recipe_id}/brew", back_link("Recipe", f"/recipes/{recipe_id}")
+        section, url, back = "Recipes", f"/recipes/{recipe_id}/brew", back_link("Recipe", f"/recipes/{recipe_id}{recipe_query}")
     else:
         section, url, back = "Today", "/brews/new", back_link("Today", "/")
     content = header(title, back=back)
@@ -431,7 +439,7 @@ def brew_form(values, beans, token, *, brew_id=None, recipe_id=None, error="", a
     return layout(title, section, content)
 
 
-def recipe_entries(brew, *, saved_recipe=False):
+def recipe_entries(brew, *, saved_recipe=False, steps=()):
     entries = [
         ("Coffee dose", brew["dose"], " g"),
         ("Grinder setting", brew["grinder"], ""),
@@ -442,11 +450,10 @@ def recipe_entries(brew, *, saved_recipe=False):
     if brew["method"] == "espresso":
         entries.append(("Beverage yield", brew["yield_grams"], " g"))
     else:
-        water = recipe_water_grams(brew) if pour_over_recipe else brew["water_grams"]
+        water = recipe_water_grams(brew, steps) if pour_over_recipe else brew["water_grams"]
         entries.extend([("Water poured", water, " g"), ("Dripper", brew["dripper"], "")])
-    ratio = brew_ratio(brew["dose"], brew_output(brew))
+    ratio = recipe_scale_ratio(brew, steps) if pour_over_recipe else brew_ratio(brew["dose"], brew_output(brew))
     if pour_over_recipe:
-        ratio = brew["water_ratio"] or ratio
         if brew["grind_size"]:
             entries.insert(0, ("Grind size", brew["grind_size"], ""))
         if ratio is not None:
@@ -464,6 +471,7 @@ def recipe_step_list(steps):
     if not steps:
         return ""
     rows = []
+    total_water = 0
     for step in steps:
         title = f'<strong>{h(step["title"])}</strong>' if step["title"] else ""
         start = step["start_seconds"]
@@ -474,20 +482,43 @@ def recipe_step_list(steps):
             details.append(f"Start at {minutes}:{seconds:02d}")
         if water is not None:
             details.append(f"{water:.12g} g water")
-        summary = f'<p class="support">{h(" · ".join(details))}</p>' if details else ""
+            total_water += water
+        details.append(f"{total_water:.12g} g total water" if isfinite(total_water) else "Water total unavailable")
+        summary = f'<p class="support">{h(" · ".join(details))}</p>'
         instructions = f'<p class="step-instructions">{h(step["instructions"])}</p>' if step["instructions"] else ""
         rows.append(f"<li>{title}{summary}{instructions}</li>")
     return f'<section class="panel"><h2>Brew steps</h2><ol class="recipe-steps">{"".join(rows)}</ol></section>'
 
 
-def recipe_detail(recipe, token, error="", *, steps=()):
+def recipe_scaler(recipe, steps, scale_by, amount):
+    if recipe["method"] != "pour-over":
+        return ""
+    if recipe_scale_ratio(recipe, steps) is None:
+        return '<section class="panel"><h2>Batch size</h2><p class="support">Add a coffee-to-water ratio in Edit recipe to scale this recipe.</p></section>'
+    url = f"/recipes/{recipe['id']}"
+    choices = option("coffee", "Coffee", scale_by) + option("water", "Water", scale_by)
+    reset = link("Reset", url, style="quiet") if amount else ""
+    return f"""<section class="panel">
+        <h2>Batch size</h2>
+        <form class="scale-fields" action="{url}" method="get">
+            <label for="scale-by">Scale by <select id="scale-by" name="scale_by">{choices}</select></label>
+            {input_field('Amount (g)', 'amount', {'amount': amount}, attrs='required inputmode="decimal" maxlength="40"')}
+            <button class="button secondary" type="submit">Scale recipe</button>
+            {reset}
+        </form>
+    </section>"""
+
+
+def recipe_detail(recipe, token, error="", *, steps=(), scale_by="coffee", amount="", scale_query=""):
     recipe_url = f"/recipes/{recipe['id']}"
     name = recipe["name"]
     subtitle = METHODS[recipe["method"]]
-    actions = f'<div class="actions">{link("Edit recipe", f"{recipe_url}/edit", style="secondary")}{link("Log brew", f"{recipe_url}/brew")}</div>'
+    log_label = "Log scaled brew" if scale_query else "Log brew"
+    actions = f'<div class="actions">{link("Edit recipe", f"{recipe_url}/edit", style="secondary")}{link(log_label, f"{recipe_url}/brew{scale_query}")}</div>'
     content = header(name, subtitle, actions, back_link("Recipes", "/recipes"))
     content += message(error)
-    entries = recipe_entries(recipe, saved_recipe=True)
+    content += recipe_scaler(recipe, steps, scale_by, amount)
+    entries = recipe_entries(recipe, saved_recipe=True, steps=steps)
     if entries:
         content += f'<section class="panel"><h2>Recipe settings</h2><dl class="recipe">{entries}</dl></section>'
     content += recipe_step_list(steps)
